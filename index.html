@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D&amp;D Spell Database</title>
+<style>
+:root{--bg:#faf8f5;--fg:#221f1c;--mut:#6b645c;--card:#fff;--line:#e1dbd2;--acc:#7a1f2b;--acc2:#f3e4e6}
+@media(prefers-color-scheme:dark){:root{--bg:#171513;--fg:#ece6dd;--mut:#a39a8e;--card:#221f1c;--line:#38332d;--acc:#e08a97;--acc2:#3a2327}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 Georgia,'Times New Roman',serif}
+header{padding:1.2rem 1rem .6rem;max-width:980px;margin:auto;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:baseline;justify-content:space-between}
+h1{margin:0;font-size:1.6rem;color:var(--acc)}
+main{max-width:980px;margin:auto;padding:0 1rem 3rem}
+nav{display:flex;gap:.4rem;flex-wrap:wrap;margin:.4rem 0 1rem}
+button,select{font:inherit;padding:.4rem .7rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+nav button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.bar{display:flex;flex-wrap:wrap;gap:.8rem;align-items:end;margin-bottom:1rem}
+.bar label{display:flex;flex-direction:column;font-size:.8rem;color:var(--mut);gap:.2rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.8rem 1rem;margin:.6rem 0}
+.card h3{margin:0;font-size:1.1rem}
+.card h3 small{color:var(--mut);font-weight:normal;margin-left:.4rem}
+.tags{margin:.3rem 0}
+.tag{display:inline-block;font-size:.75rem;padding:.05rem .5rem;border-radius:99px;background:var(--acc2);color:var(--acc);margin:0 .3rem .2rem 0}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.3rem 1rem;margin:.4rem 0;font-size:.9rem}
+dt{font-size:.7rem;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
+dd{margin:0}
+table{border-collapse:collapse;width:100%;background:var(--card);font-size:.9rem}
+th,td{border:1px solid var(--line);padding:.35rem .6rem;text-align:left}
+td.n,th.n{text-align:center}
+.wrap{overflow-x:auto}
+details summary{cursor:pointer;color:var(--mut);font-size:.85rem}
+pre{background:var(--card);border:1px solid var(--line);padding:.6rem;overflow-x:auto;font-size:.8rem;white-space:pre-wrap}
+.msg{background:var(--acc2);color:var(--acc);padding:.5rem .8rem;border-radius:6px;margin:.6rem 0}
+.mut{color:var(--mut)}
+.err{color:#b00020}
+h2{font-size:1.1rem;margin:1.2rem 0 .3rem}
+</style>
+</head>
+<body>
+<header>
+  <h1>D&amp;D Spell Database</h1>
+  <button id="reset" title="Discard changes and reload the original data">Reset data</button>
+</header>
+<main>
+  <nav id="tabs">
+    <button data-t="1">2.1 Search spells</button>
+    <button data-t="2">2.2 Level up</button>
+    <button data-t="3">2.3 Castable spells</button>
+  </nav>
+
+  <div id="chbar" class="bar" hidden>
+    <label>Character <select id="ch"></select></label>
+  </div>
+
+  <section id="p1" hidden>
+    <div class="bar">
+      <label>Level <select id="fl"></select></label>
+      <label>School <select id="fs"></select></label>
+      <label>Class <select id="fc"></select></label>
+      <label>Concentration <select id="fk"><option value="">Any</option><option value="1">Yes</option><option value="0">No</option></select></label>
+      <label>Saving throw <select id="fv"></select></label>
+    </div>
+    <p id="count" class="mut"></p>
+    <div id="res"></div>
+    <div id="s1"></div>
+  </section>
+
+  <section id="p2" hidden>
+    <div id="lv"></div>
+    <div id="s2"></div>
+  </section>
+
+  <section id="p3" hidden>
+    <div id="cs"></div>
+    <div id="s3"></div>
+  </section>
+</main>
+
+<script src="vendor/sql-wasm.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const KEY = 'dnd-db-v1';
+const SLOT_COLS = ['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth'].map(x => x + '_level');
+let db, H, LOG = null, CLASS_COLS;
+
+/* ---------- database helpers ---------- */
+function q(sql, p = []) {
+  if (LOG) LOG.push([sql, p]);
+  const st = db.prepare(sql); st.bind(p);
+  const rows = []; while (st.step()) rows.push(st.getAsObject());
+  st.free(); return rows;
+}
+const hash = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 ^ t.charCodeAt(i)) >>> 0; return h + ':' + t.length; };
+const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify({ h: H, d: b64(db.export()) })); } catch (e) {}
+  db.run('PRAGMA foreign_keys = ON'); // export() resets pragmas
+}
+function sqlBox(sel, logs) {
+  const seen = new Set(), out = [];
+  for (const [s, p] of logs) { if (seen.has(s)) continue; seen.add(s); out.push(s.trim() + ';' + (p.length ? '\n-- parameters: ' + JSON.stringify(p) : '')); }
+  $(sel).innerHTML = '<details><summary>SQL and parameters used</summary><pre>' + esc(out.join('\n\n')) + '</pre></details>';
+}
+
+/* ---------- spell card ---------- */
+const lvlName = n => n === 0 ? 'Cantrip' : 'Level ' + n;
+function card(s, tags = []) {
+  const dmg = q('SELECT damage_type, die_count, die_type, half_on_save FROM SpellDamage WHERE spell_id = ?', [s.spell_id]);
+  const mat = q('SELECT gp_cost, consumed, spell_desc FROM SpellMaterial WHERE spell_id = ?', [s.spell_id])[0];
+  const comp = ['V'.repeat(s.has_verbal), 'S'.repeat(s.has_somatic), mat ? 'M (' + mat.spell_desc + ')' : ''].filter(Boolean).join(', ') || '—';
+  const range = (s.range_type === 'range' ? s.max_range + ' ft' : s.range_type === 'touch' ? 'Touch' : 'Self') +
+                (s.area_size ? ' · ' + s.area_size + '-ft ' + s.area_shape : '');
+  const badges = [...tags];
+  if (s.concentration) badges.push('Concentration');
+  if (s.ritual) badges.push('Ritual');
+  if (s.attack_roll) badges.push('Attack roll');
+  return `<article class="card">
+    <h3>${esc(s.name)}<small>${lvlName(s.spell_level)} ${esc(s.school)}</small></h3>
+    <div class="tags">${badges.map(b => `<span class="tag">${esc(b)}</span>`).join('')}</div>
+    <dl>
+      <div><dt>Casting time</dt><dd>${esc(s.cast_time)}</dd></div>
+      <div><dt>Range</dt><dd>${esc(range)}</dd></div>
+      <div><dt>Duration</dt><dd>${esc(s.duration)}</dd></div>
+      <div><dt>Components</dt><dd>${esc(comp)}</dd></div>
+      <div><dt>Saving throw</dt><dd>${s.saving_throw ? esc(s.saving_throw) : '—'}</dd></div>
+      <div><dt>Damage / healing</dt><dd>${dmg.length ? dmg.map(d => `${d.die_count}d${d.die_type} ${esc(d.damage_type)}${d.half_on_save ? ' (half on save)' : ''}`).join(', ') : '—'}</dd></div>
+      <div><dt>Source</dt><dd>${esc(s.sourcebook)}</dd></div>
+    </dl>
+    <details><summary>Description</summary><p>${esc(s.spell_desc)}</p></details>
+  </article>`;
+}
+
+/* ---------- 2.1 search spells ---------- */
+function opts(sel, first, items) {
+  $(sel).innerHTML = `<option value="">${first}</option>` + items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
+}
+function search() {
+  LOG = [];
+  let sql = 'SELECT s.* FROM Spell s'; const w = [], p = [];
+  const cls = $('#fc').value;
+  if (cls) { sql += ' JOIN ClassSpellList c ON c.spell_id = s.spell_id'; w.push(`c.${cls} = 1`); }  // cls comes from a whitelist
+  if ($('#fl').value !== '') { w.push('s.spell_level = ?'); p.push(+$('#fl').value); }
+  if ($('#fs').value) { w.push('s.school = ?'); p.push($('#fs').value); }
+  if ($('#fk').value !== '') { w.push('s.concentration = ?'); p.push(+$('#fk').value); }
+  const sv = $('#fv').value;
+  if (sv === 'none') w.push('s.saving_throw IS NULL'); else if (sv) { w.push('s.saving_throw = ?'); p.push(sv); }
+  if (w.length) sql += ' WHERE ' + w.join(' AND ');
+  sql += ' ORDER BY s.spell_level, s.name';
+  const rows = q(sql, p), logs = LOG; LOG = null;
+  $('#count').textContent = rows.length + (rows.length === 1 ? ' spell found' : ' spells found');
+  $('#res').innerHTML = rows.map(s => card(s)).join('') || '<p class="mut">No spells match those filters.</p>';
+  sqlBox('#s1', logs);
+}
+
+/* ---------- caster-level / slot logic (shared by 2.2 and 2.3) ---------- */
+// Spellslot only stores 'full' and 'pact' rows, so half/third casters are converted to an equivalent full-caster level.
+function casterLevel(c, multi) {
+  const L = c.char_level;
+  if (c.caster_type === 'full') return L;
+  const d = c.caster_type === 'half' ? 2 : 3, art = c.class_name === 'Artificer';
+  if (multi) return art ? Math.ceil(L / 2) : Math.floor(L / d);   // multiclass rule
+  return L >= (art ? 1 : d) ? Math.ceil(L / d) : 0;               // single-class progression
+}
+function getSlots(id) {
+  const cl = q('SELECT class_name, subclass_name, caster_type, char_level FROM CharacterClass WHERE char_id = ? ORDER BY char_level DESC', [id]);
+  const reg = cl.filter(c => ['full', 'half', 'third'].includes(c.caster_type)), pools = [];
+  if (reg.length) {
+    const multi = reg.length > 1, n = reg.reduce((a, c) => a + casterLevel(c, multi), 0);
+    const row = n ? q("SELECT * FROM Spellslot WHERE caster_type = 'full' AND caster_level = ?", [Math.min(n, 20)])[0] : null;
+    pools.push({ label: multi ? `Combined caster level ${n} (${reg.map(c => c.class_name).join(' + ')})` : `${reg[0].class_name} ${reg[0].char_level} (caster level ${n})`, row });
+  }
+  cl.filter(c => c.caster_type === 'pact').forEach(c =>
+    pools.push({ label: `Pact Magic — ${c.class_name} ${c.char_level}`, row: q("SELECT * FROM Spellslot WHERE caster_type = 'pact' AND caster_level = ?", [c.char_level])[0] }));
+  let max = 0;
+  pools.forEach(p => SLOT_COLS.forEach((k, i) => { if (p.row && p.row[k] > 0) max = Math.max(max, i + 1); }));
+  return { cl, pools, max };
+}
+function slotTable(pools) {
+  if (!pools.length) return '<p class="mut">This character has no spellcasting classes.</p>';
+  return `<div class="wrap"><table><tr><th>Source</th>${SLOT_COLS.map((_, i) => `<th class="n">${i + 1}</th>`).join('')}</tr>` +
+    pools.map(p => `<tr><td>${esc(p.label)}</td>${SLOT_COLS.map(k => `<td class="n">${p.row && p.row[k] ? p.row[k] : '·'}</td>`).join('')}</tr>`).join('') + '</table></div>';
+}
+
+/* ---------- 2.2 level up ---------- */
+function levelUp(msg = '') {
+  const id = +$('#ch').value; LOG = [];
+  const { cl, pools } = getSlots(id), logs = LOG; LOG = null;
+  const tot = cl.reduce((a, r) => a + r.char_level, 0);
+  $('#lv').innerHTML = (msg ? `<div class="msg">${esc(msg)}</div>` : '') +
+    `<p>Total character level: <b>${tot}</b> of 20</p><div class="wrap"><table>
+     <tr><th>Class</th><th>Subclass</th><th>Caster type</th><th class="n">Level</th><th></th></tr>` +
+    cl.map(r => `<tr><td>${esc(r.class_name)}</td><td>${r.subclass_name === 'none' ? '—' : esc(r.subclass_name)}</td><td>${esc(r.caster_type)}</td>
+      <td class="n">${r.char_level}</td><td class="n"><button data-c="${esc(r.class_name)}" ${tot >= 20 || r.char_level >= 20 ? 'disabled' : ''}>Level up</button></td></tr>`).join('') +
+    `</table></div><h2>Spell slots at this level</h2>${slotTable(pools)}`;
+  sqlBox('#s2', [...logs, ['UPDATE CharacterClass SET char_level = char_level + 1 WHERE char_id = ? AND class_name = ?', [id, 'Ranger']]]);
+}
+$('#lv').onclick = e => {
+  const b = e.target.closest('button[data-c]'); if (!b) return;
+  const id = +$('#ch').value, c = b.dataset.c;
+  db.run('UPDATE CharacterClass SET char_level = char_level + 1 WHERE char_id = ? AND class_name = ?', [id, c]);
+  save();
+  levelUp(`${c} is now level ${q('SELECT char_level FROM CharacterClass WHERE char_id = ? AND class_name = ?', [id, c])[0].char_level}. Saved in this browser.`);
+};
+
+/* ---------- 2.3 castable spells ---------- */
+function castable() {
+  const id = +$('#ch').value; LOG = [];
+  const { cl, pools, max } = getSlots(id);
+  const found = new Map(), add = (s, tag) => { if (!found.has(s.spell_id)) found.set(s.spell_id, { s, tags: new Set() }); found.get(s.spell_id).tags.add(tag); };
+  if (max > 0) cl.filter(c => c.caster_type !== 'none').forEach(c => {
+    // Eldritch Knights and Arcane Tricksters (third casters) also draw on the wizard list
+    const cols = [c.class_name.toLowerCase(), ...(c.caster_type === 'third' ? ['wizard'] : [])].filter(x => CLASS_COLS.has(x));
+    if (cols.length) q(`SELECT s.* FROM Spell s JOIN ClassSpellList c ON c.spell_id = s.spell_id WHERE s.spell_level <= ? AND (${cols.map(x => `c.${x} = 1`).join(' OR ')})`, [max])
+      .forEach(s => add(s, c.class_name + ' list'));
+    if (c.subclass_name && c.subclass_name !== 'none') {
+      const r = q('SELECT * FROM SubclassSpellList WHERE class_name = ? AND subclass_name = ?', [c.class_name, c.subclass_name])[0];
+      const ids = r ? Object.keys(r).filter(k => /^spell_\d+$/.test(k) && r[k] != null).map(k => r[k]) : [];
+      if (ids.length) q(`SELECT * FROM Spell WHERE spell_id IN (${ids.map(() => '?').join(', ')}) AND spell_level <= ?`, [...ids, max])
+        .forEach(s => add(s, c.subclass_name + ' (subclass)'));
+    }
+  });
+  const logs = LOG; LOG = null;
+  const list = [...found.values()].sort((a, b) => a.s.spell_level - b.s.spell_level || a.s.name.localeCompare(b.s.name));
+  $('#cs').innerHTML = `<h2>Spell slots</h2>${slotTable(pools)}
+    <p>${max ? `Highest spell level available: <b>${max}</b>.` : 'No spell slots at the current level.'}</p>
+    <h2>Available spells (${list.length})</h2>` +
+    (list.map(x => card(x.s, [...x.tags])).join('') || (max ? '<p class="mut">No spells in the database match this character\'s class lists yet.</p>' : ''));
+  sqlBox('#s3', logs);
+}
+
+/* ---------- tabs and start-up ---------- */
+let tab = '1';
+function show(t) {
+  tab = t;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  ['1', '2', '3'].forEach(n => $('#p' + n).hidden = n !== t);
+  $('#chbar').hidden = t === '1';
+  if (t === '1') search(); else if (t === '2') levelUp(); else castable();
+}
+function start() {
+  CLASS_COLS = new Set(q('PRAGMA table_info(ClassSpellList)').map(c => c.name));
+  const lv = q('SELECT DISTINCT spell_level FROM Spell ORDER BY spell_level').map(r => [r.spell_level, lvlName(r.spell_level)]);
+  opts('#fl', 'Any', lv);
+  opts('#fs', 'Any', q('SELECT DISTINCT school FROM Spell ORDER BY school').map(r => [r.school, r.school]));
+  opts('#fc', 'Any', q('SELECT class_name FROM Class ORDER BY class_name').filter(r => CLASS_COLS.has(r.class_name.toLowerCase())).map(r => [r.class_name.toLowerCase(), r.class_name]));
+  opts('#fv', 'Any', [['none', 'None']].concat(q('SELECT ability_abbr, ability_name FROM AbilityScore').map(r => [r.ability_abbr, r.ability_name])));
+  $('#ch').innerHTML = q('SELECT c.char_id, c.char_name, p.player_name FROM PlayerCharacter c JOIN Player p ON p.p_id = c.p_id ORDER BY c.char_name')
+    .map(r => `<option value="${r.char_id}">${esc(r.char_name)} (${esc(r.player_name)})</option>`).join('');
+  ['#fl', '#fs', '#fc', '#fk', '#fv'].forEach(s => $(s).onchange = search);
+  $('#ch').onchange = () => show(tab);
+  document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => show(b.dataset.t));
+  $('#reset').onclick = () => { if (confirm('Discard all changes and reload the original data?')) { localStorage.removeItem(KEY); location.reload(); } };
+  show('1');
+}
+(async () => {
+  const [SQL, txt] = await Promise.all([initSqlJs({ locateFile: f => 'vendor/' + f }), fetch('project-tables.sql').then(r => r.text())]);
+  H = hash(txt);
+  let saved = null; try { saved = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  if (saved && saved.h === H) db = new SQL.Database(unb64(saved.d));
+  else { db = new SQL.Database(); db.run('PRAGMA foreign_keys = ON'); db.exec(txt); save(); }
+  db.run('PRAGMA foreign_keys = ON');
+  start();
+})().catch(e => { $('main').innerHTML = `<p class="err">Could not load the database: ${esc(e.message)}<br>Serve this folder over http (GitHub Pages, or <code>python -m http.server</code>); opening index.html directly from disk will not work.</p>`; });
+</script>
+</body>
+</html>
